@@ -1,29 +1,35 @@
 <?php
 session_start();
+session_regenerate_id(true); // Prevent session fixation
+
 include '../config/database.php';
 
 $error = '';
 
-if ($_SERVER['REQUEST_METHOD'] == 'POST') {
-    if (isset($_POST['login'])) {
-        $username = $_POST['username'];
-        $password = $_POST['password'];
+if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['login'])) {
+    // Validate email
+    $email = filter_var($_POST['email'], FILTER_VALIDATE_EMAIL);
+    $password = $_POST['password'];
 
-        // Use a prepared statement to prevent SQL injection
-        $sql = "SELECT EmployeeID FROM Employee WHERE Email = :email AND Phone = :phone";
+    if (!$email) {
+        $error = "Invalid email format.";
+    } else {
+        // Get user by email
+        $sql = "SELECT EmployeeID, Password FROM Employee WHERE Email = :email";
         $stmt = oci_parse($conn, $sql);
-        oci_bind_by_name($stmt, ':email', $username);
-        oci_bind_by_name($stmt, ':phone', $password);
+        oci_bind_by_name($stmt, ':email', $email);
         oci_execute($stmt);
 
         $row = oci_fetch_array($stmt, OCI_ASSOC);
-        if ($row) {
+
+        if ($row && $password === $row['PASSWORD']) {
             $_SESSION['employee_id'] = $row['EMPLOYEEID'];
             header('Location: dashboard.php');
             exit;
         } else {
-            $error = "Invalid username or password.";
+            $error = "Invalid email or password.";
         }
+
 
         oci_free_statement($stmt);
     }
@@ -35,7 +41,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Smart Book Store</title>
+    <title>Smart Book Store - Login</title>
     <script src="https://cdn.tailwindcss.com"></script>
     <style>
         body {
@@ -48,7 +54,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
             display: flex;
             justify-content: center;
             align-items: center;
-            background-color: #1a237e; /* Dark blue frame */
+            background-color: #1a237e;
             padding: 20px;
         }
         .window-frame {
@@ -108,7 +114,7 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST') {
                 <?php if ($error): ?>
                     <p class="error-message"><?php echo $error; ?></p>
                 <?php endif; ?>
-                <input type="text" name="username" placeholder="Username" class="form-input rounded-md" required>
+                <input type="email" name="email" placeholder="Email" class="form-input rounded-md" required>
                 <input type="password" name="password" placeholder="Password" class="form-input rounded-md" required>
                 <a href="#" class="forgot-password block text-right">Forgot Password?</a>
                 <button type="submit" name="login" class="button rounded-md">Login</button>

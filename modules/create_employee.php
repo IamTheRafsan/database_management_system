@@ -30,8 +30,6 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['create_employee'])) {
         $next_id = $row[0];
         oci_free_statement($stmt_max_id);
 
-        // Hash the password before storing
-        $hashed_password = password_hash($password, PASSWORD_DEFAULT);
 
         // Insert new employee
         $sql = "INSERT INTO Employee (EmployeeID, Name, Role, Email, Phone, Password) 
@@ -43,20 +41,21 @@ if ($_SERVER['REQUEST_METHOD'] == 'POST' && isset($_POST['create_employee'])) {
         oci_bind_by_name($stmt, ':role', $role);
         oci_bind_by_name($stmt, ':email', $email);
         oci_bind_by_name($stmt, ':phone', $phone);
-        oci_bind_by_name($stmt, ':password', $hashed_password);
+        oci_bind_by_name($stmt, ':password', $password);
 
         if (oci_execute($stmt)) {
             oci_commit($conn);
-            $message = "Employee created successfully! ID: " . $next_id;
+            header("Location: login.php");
+            exit();
         } else {
             $e = oci_error($stmt);
-            // Check if it's a unique constraint error
             if (strpos($e['message'], 'unique constraint') !== false) {
                 $message = "Error: Employee ID or Email already exists!";
             } else {
                 $message = "Error: " . htmlentities($e['message']);
             }
         }
+
         oci_free_statement($stmt);
     }
 }

@@ -1,133 +1,114 @@
 <?php
 session_start();
-include "../config/database.php";
+include '../config/database.php';
 
-if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-    header('Location: ../books_sell.php');
-    exit;
+// Read cart from cookie
+$cart_items = isset($_COOKIE['cart']) ? json_decode($_COOKIE['cart'], true) : [];
+if(empty($cart_items)) {
+    die("Cart is empty!");
 }
 
-$cart_items = $_SESSION['selected_books'] ?? [];
-if (empty($cart_items)) {
-    echo "Cart empty. <a href='../books_sell.php'>Back</a>";
-    exit;
+// Get customer info from POST
+$customer_name = $_POST['customer_name'] ?? '';
+$customer_email = $_POST['customer_email'] ?? '';
+$customer_phone = $_POST['customer_phone'] ?? '';
+$customer_address = $_POST['customer_address'] ?? '';
+$payment_id = $_POST['payment_id'] ?? null;
+
+if (!$customer_name || !$customer_email || !$payment_id) {
+    die("Missing required customer info or payment method.");
 }
 
-// sanitize inputs
-$customer_name = trim($_POST['customer_name'] ?? '');
-$address = trim($_POST['address'] ?? '');
-$phone = trim($_POST['phone'] ?? '');
-$email = trim($_POST['email'] ?? '');
-$order_date = trim($_POST['order_date'] ?? date('Y-m-d'));
-$payment_method = trim($_POST['payment_method'] ?? 'Cash');
-$total_amount = (float)($_POST['total_amount'] ?? 0.0);
-$employee_name = trim($_POST['employee_name'] ?? '');
-
-// minimal validation
-if ($customer_name === '' || $address === '' || $phone === '') {
-    echo "Please provide name, address and phone. <a href='../complete_order.php'>Back</a>";
-    exit;
+// Calculate total
+$total = 0.0;
+foreach ($cart_items as $book) {
+    $total += $book['price'] * $book['quantity'];
 }
 
-// try to insert into DB (you must have Orders and OrderDetails tables and sequences)
-try {
-    // Start by inserting into Orders; adjust columns to your schema
-    $order_sql = "INSERT INTO Orders (OrderID, CustomerName, Address, Phone, Email, OrderDate, PaymentMethod, TotalAmount, EmployeeName)
-                  VALUES (orders_seq.NEXTVAL, :cust, :addr, :phone, :email, TO_DATE(:odate,'YYYY-MM-DD'), :pmethod, :total, :employee)
-                  RETURNING OrderID INTO :order_id";
-    $stmt = oci_parse($conn, $order_sql);
-    oci_bind_by_name($stmt, ":cust", $customer_name);
-    oci_bind_by_name($stmt, ":addr", $address);
-    oci_bind_by_name($stmt, ":phone", $phone);
-    oci_bind_by_name($stmt, ":email", $email);
-    oci_bind_by_name($stmt, ":odate", $order_date);
-    oci_bind_by_name($stmt, ":pmethod", $payment_method);
-    oci_bind_by_name($stmt, ":total", $total_amount);
-    oci_bind_by_name($stmt, ":employee", $employee_name);
-    $order_id = 0;
-    // bind returning var (note length parameter and SQLT_INT)
-    oci_bind_by_name($stmt, ":order_id", $order_id, -1, SQLT_INT);
+// --- 1. Insert Customer ---
+$sql_next_cust = "SELECT NVL(MAX(CustomerID),0)+1 AS next_id FROM Customer";
+$stmt_next_cust = oci_parse($conn, $sql_next_cust);
+oci_execute($stmt_next_cust);
+$row = oci_fetch_assoc($stmt_next_cust);
+$customer_id = $row['NEXT_ID'];
+oci_free_statement($stmt_next_cust);
 
-    if (!@oci_execute($stmt, OCI_NO_AUTO_COMMIT)) {
-        $e = oci_error($stmt);
-        // If insert fails (missing table/sequence) fallback to confirmation
-        throw new Exception("Order insert failed: " . ($e['message'] ?? 'unknown'));
-    }
+$sql_insert_cust = "INSERT INTO Customer (CustomerID, Name, Email, Phone, Address)
+                    VALUES (:cid, :name, :email, :phone, :address)";
+$stmt_cust = oci_parse($conn, $sql_insert_cust);
+oci_bind_by_name($stmt_cust, ':cid', $customer_id);
+oci_bind_by_name($stmt_cust, ':name', $customer_name);
+oci_bind_by_name($stmt_cust, ':email', $customer_email);
+oci_bind_by_name($stmt_cust, ':phone', $customer_phone);
+oci_bind_by_name($stmt_cust, ':address', $customer_address);
+oci_execute($stmt_cust);
+oci_free_statement($stmt_cust);
 
-    // Insert each order detail
-    foreach ($cart_items as $bid => $it) {
-        $qty = (int)$it['quantity'];
-        // fetch price from DB to be safe
-        $pstmt = oci_parse($conn, "SELECT Price FROM Books WHERE BookID = :bid");
-        oci_bind_by_name($pstmt, ":bid", $bid);
-        oci_execute($pstmt);
-        $prow = oci_fetch_assoc($pstmt);
-        oci_free_statement($pstmt);
-        $unitprice = $prow ? (float)$prow['PRICE'] : 0.0;
+// --- 2. Generate next OrderID ---
+$sql_order = "SELECT NVL(MAX(OrderID),0)+1 AS next_id FROM Orders";
+$stmt_order = oci_parse($conn, $sql_order);
+oci_execute($stmt_order);
+$row_order = oci_fetch_assoc($stmt_order);
+$order_id = $row_order['NEXT_ID'];
+oci_free_statement($stmt_order);
 
-        $detail_sql = "INSERT INTO OrderDetails (OrderDetailID, OrderID, BookID, Quantity, UnitPrice)
-                       VALUES (orderdetails_seq.NEXTVAL, :oid, :bid, :qty, :uprice)";
-        $dstmt = oci_parse($conn, $detail_sql);
-        oci_bind_by_name($dstmt, ":oid", $order_id);
-        oci_bind_by_name($dstmt, ":bid", $bid);
-        oci_bind_by_name($dstmt, ":qty", $qty);
-        oci_bind_by_name($dstmt, ":uprice", $unitprice);
+// --- 3. Insert Order ---
+$employee_id = $_SESSION['employee_id'] ?? null; // optional if logged in
+$sql_insert_order = "INSERT INTO Orders (OrderID, CustomerID, EmployeeID, OrderDate, TotalAmount)
+                     VALUES (:oid, :cid, :eid, SYSDATE, :total)";
+$stmt_order = oci_parse($conn, $sql_insert_order);
+oci_bind_by_name($stmt_order, ':oid', $order_id);
+oci_bind_by_name($stmt_order, ':cid', $customer_id);
+oci_bind_by_name($stmt_order, ':eid', $employee_id);
+oci_bind_by_name($stmt_order, ':total', $total);
+oci_execute($stmt_order);
+oci_free_statement($stmt_order);
 
-        if (!@oci_execute($dstmt, OCI_NO_AUTO_COMMIT)) {
-            $e = oci_error($dstmt);
-            throw new Exception("Detail insert failed: " . ($e['message'] ?? 'unknown'));
-        }
-        oci_free_statement($dstmt);
-    }
+// --- 4. Insert books into Order_Books ---
+foreach ($cart_items as $book_id => $book) {
+    $qty = $book['quantity'];
+    $price = $book['price'];
 
-    // commit
-    oci_commit($conn);
-    oci_free_statement($stmt);
-
-    // success: clear cart
-    unset($_SESSION['selected_books']);
-
-    // show confirmation page
-    ?>
-    <!doctype html>
-    <html>
-      <head>
-        <meta charset="utf-8" />
-        <title>Order Confirmed</title>
-        <script src="https://cdn.tailwindcss.com"></script>
-      </head>
-      <body class="bg-gray-100 font-sans">
-        <div class="max-w-3xl mx-auto mt-16 p-8 bg-white rounded shadow">
-          <h1 class="text-2xl font-bold mb-4">Order Confirmed!</h1>
-          <p class="mb-2">Thank you, <?= htmlspecialchars($customer_name) ?>. Your order has been placed.</p>
-          <p class="mb-4">Order ID: <strong><?= htmlspecialchars($order_id) ?></strong></p>
-          <a href="../books_sell.php" class="px-4 py-2 bg-blue-600 text-white rounded">Back to Shop</a>
-        </div>
-      </body>
-    </html>
-    <?php
-    exit;
-} catch (Exception $ex) {
-    // fallback: if DB insert fails (likely missing tables/sequences), still clear session and show a simple confirmation
-    unset($_SESSION['selected_books']);
-    ?>
-    <!doctype html>
-    <html>
-      <head>
-        <meta charset="utf-8" />
-        <title>Order Saved (No DB)</title>
-        <script src="https://cdn.tailwindcss.com"></script>
-      </head>
-      <body class="bg-gray-100 font-sans">
-        <div class="max-w-3xl mx-auto mt-16 p-8 bg-white rounded shadow">
-          <h1 class="text-2xl font-bold mb-4">Order Received</h1>
-          <p class="mb-2">We could not save into the Orders table (maybe the table/sequences are missing).</p>
-          <p class="mb-2">However, your cart has been cleared locally and order is considered placed for demo purposes.</p>
-          <p class="mb-4"><em>Error:</em> <?= htmlspecialchars($ex->getMessage()) ?></p>
-          <a href="../books_sell.php" class="px-4 py-2 bg-blue-600 text-white rounded">Back to Shop</a>
-        </div>
-      </body>
-    </html>
-    <?php
-    exit;
+    $sql_order_book = "INSERT INTO Order_Books (OrderID, BookID, Quantity, Price)
+                       VALUES (:oid, :bid, :qty, :price)";
+    $stmt_order_book = oci_parse($conn, $sql_order_book);
+    oci_bind_by_name($stmt_order_book, ':oid', $order_id);
+    oci_bind_by_name($stmt_order_book, ':bid', $book_id);
+    oci_bind_by_name($stmt_order_book, ':qty', $qty);
+    oci_bind_by_name($stmt_order_book, ':price', $price);
+    oci_execute($stmt_order_book);
+    oci_free_statement($stmt_order_book);
 }
+
+// --- 5. Insert Payment ---
+$sql_method = "SELECT Method FROM Payment WHERE PaymentID = :pid";
+$stmt_method = oci_parse($conn, $sql_method);
+oci_bind_by_name($stmt_method, ':pid', $payment_id);
+oci_execute($stmt_method);
+$row_method = oci_fetch_assoc($stmt_method);
+$method_name = $row_method['METHOD'];
+oci_free_statement($stmt_method);
+
+$sql_next_pay = "SELECT NVL(MAX(PaymentID),0)+1 AS next_id FROM Payment";
+$stmt_next_pay = oci_parse($conn, $sql_next_pay);
+oci_execute($stmt_next_pay);
+$row_next_pay = oci_fetch_assoc($stmt_next_pay);
+$next_payment_id = $row_next_pay['NEXT_ID'];
+oci_free_statement($stmt_next_pay);
+
+$sql_insert_pay = "INSERT INTO Payment (PaymentID, OrderID, Amount, Method)
+                   VALUES (:pid, :oid, :amt, :method)";
+$stmt_insert_pay = oci_parse($conn, $sql_insert_pay);
+oci_bind_by_name($stmt_insert_pay, ':pid', $next_payment_id);
+oci_bind_by_name($stmt_insert_pay, ':oid', $order_id);
+oci_bind_by_name($stmt_insert_pay, ':amt', $total);
+oci_bind_by_name($stmt_insert_pay, ':method', $method_name);
+oci_execute($stmt_insert_pay);
+oci_commit($conn);
+oci_free_statement($stmt_insert_pay);
+
+// Clear cart cookie
+setcookie('cart', '', time() - 3600, "/");
+
+echo "Order confirmed! Order ID: " . $order_id;
+?>

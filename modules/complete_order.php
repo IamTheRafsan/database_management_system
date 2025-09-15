@@ -2,115 +2,78 @@
 session_start();
 include "../config/database.php";
 
-$cart_items = $_SESSION['selected_books'] ?? [];
-if (empty($cart_items)) {
-    // show a friendly message
-    echo '<div class="min-h-screen flex items-center justify-center bg-gray-100">
-            <div class="bg-white p-8 rounded shadow text-center">
-              <h2 class="text-2xl font-bold mb-4">Your cart is empty</h2>
-              <a href="books_sell.php" class="px-5 py-2 bg-blue-600 text-white rounded">Go back to shop</a>
-            </div>
-          </div>';
-    exit;
-}
+// Read cart from cookie
+$cart_items = isset($_COOKIE['cart']) ? json_decode($_COOKIE['cart'], true) : [];
+$total = 0;
+foreach($cart_items as $item) $total += $item['quantity'] * $item['price'];
 
-// Fetch details for cart items (same safe binding)
-$book_ids = array_keys($cart_items);
-$placeholders = [];
-$bindVals = [];
-foreach ($book_ids as $i => $bid) {
-    $placeholders[] = ':id' . $i;
-    $bindVals[$i] = $bid;
-}
-$in = implode(',', $placeholders);
-$sql = "SELECT BookID, Title, Author, Price FROM Books WHERE BookID IN ($in)";
+// Fetch payment methods
+$methods = [];
+$sql = "SELECT PaymentID, Method FROM Payment ORDER BY Method";
 $stmt = oci_parse($conn, $sql);
-foreach ($bindVals as $i => $val) {
-    oci_bind_by_name($stmt, ':id' . $i, $bindVals[$i]);
-}
 oci_execute($stmt);
-
-$cart_details = [];
-$total = 0.0;
-while ($row = oci_fetch_assoc($stmt)) {
-    $id = $row['BOOKID'];
-    $qty = $cart_items[$id]['quantity'] ?? 0;
-    $subtotal = (float)$row['PRICE'] * $qty;
-    $cart_details[$id] = [
-        'bookid' => $id,
-        'title' => $row['TITLE'],
-        'author' => $row['AUTHOR'],
-        'price' => (float)$row['PRICE'],
-        'quantity' => $qty,
-        'subtotal' => $subtotal
-    ];
-    $total += $subtotal;
-}
+oci_fetch_all($stmt, $methods, 0, -1, OCI_FETCHSTATEMENT_BY_ROW);
 oci_free_statement($stmt);
 ?>
-<!doctype html>
-<html lang="en">
+<!DOCTYPE html>
+<html>
 <head>
-  <meta charset="utf-8" />
-  <title>Complete Order</title>
-  <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <script src="https://cdn.tailwindcss.com"></script>
+<title>Confirm Order</title>
+<script src="https://cdn.tailwindcss.com"></script>
 </head>
-<body class="bg-gray-50 font-sans">
-  <div class="max-w-6xl mx-auto p-6 bg-white rounded-xl shadow mt-8">
-    <h1 class="text-3xl font-bold mb-6">Complete Orders</h1>
-    <div class="flex gap-6">
-      <!-- Left: customer form -->
-      <div class="w-1/2">
-        <form action="modules/submit_order.php" method="POST" class="space-y-4 bg-gray-50 p-6 rounded">
-          <input name="customer_name" placeholder="Customer Name" required class="w-full p-3 rounded bg-white border" />
-          <input name="address" placeholder="Address" required class="w-full p-3 rounded bg-white border" />
-          <input name="phone" placeholder="Phone" required class="w-full p-3 rounded bg-white border" />
-          <input name="email" placeholder="Email" type="email" class="w-full p-3 rounded bg-white border" />
-          <input name="order_date" type="date" value="<?= date('Y-m-d') ?>" class="w-full p-3 rounded bg-white border" />
-          <select name="payment_method" class="w-full p-3 rounded bg-white border">
-            <option value="Cash">Cash</option>
-            <option value="Card">Card</option>
-            <option value="Bkash">Bkash</option>
-          </select>
-          <input name="total_amount" value="<?= number_format($total, 2, '.', '') ?>" readonly class="w-full p-3 rounded bg-white border" />
-          <input name="employee_name" placeholder="Employee name (optional)" class="w-full p-3 rounded bg-white border" />
-          <div class="flex gap-2">
-            <button type="submit" class="flex-1 px-4 py-3 bg-teal-600 text-white rounded font-semibold">Complete Order</button>
-            <a href="books_sell.php" class="flex-1 px-4 py-3 bg-gray-300 rounded text-center">Back to Shop</a>
-          </div>
-        </form>
-      </div>
+<body class="bg-gray-100">
+<div class="max-w-4xl mx-auto p-6 bg-white rounded shadow mt-6">
+<h1 class="text-2xl font-bold mb-4">Confirm Order</h1>
 
-      <!-- Right: selected books -->
-      <div class="w-1/2">
-        <div class="bg-blue-900 text-white rounded p-6">
-          <h2 class="text-2xl font-bold mb-4">Selected Books</h2>
-          <div class="space-y-4">
-            <?php foreach ($cart_details as $it): ?>
-              <div class="bg-gray-100 text-gray-800 rounded p-4 flex gap-4 items-center">
-                <div class="w-20 h-28 bg-green-300 rounded"></div>
-                <div class="flex-1">
-                  <div class="font-bold"><?= htmlspecialchars($it['title']) ?></div>
-                  <div class="text-sm">Author: <?= htmlspecialchars($it['author']) ?></div>
-                  <div class="text-sm">Price: $<?= number_format($it['price'], 2) ?></div>
-                  <div class="text-sm">Quantity: <?= $it['quantity'] ?></div>
-                  <div class="text-sm font-semibold">Sub Total: $<?= number_format($it['subtotal'], 2) ?></div>
-                </div>
-              </div>
-            <?php endforeach; ?>
-          </div>
+<?php if(empty($cart_items)): ?>
+<p class="text-red-500">Your cart is empty!</p>
+<a href="sell_books.php" class="bg-blue-500 text-white px-4 py-2 rounded">Go Back</a>
+<?php else: ?>
+<table class="w-full mb-4 border">
+  <thead>
+    <tr class="bg-gray-200">
+      <th class="p-2 border">Title</th>
+      <th class="p-2 border">Author</th>
+      <th class="p-2 border">Qty</th>
+      <th class="p-2 border">Price</th>
+      <th class="p-2 border">Subtotal</th>
+    </tr>
+  </thead>
+  <tbody>
+    <?php foreach($cart_items as $it): 
+      $subtotal = $it['quantity'] * $it['price']; 
+    ?>
+    <tr>
+      <td class="p-2 border"><?= htmlspecialchars($it['title']) ?></td>
+      <td class="p-2 border"><?= htmlspecialchars($it['author']) ?></td>
+      <td class="p-2 border"><?= $it['quantity'] ?></td>
+      <td class="p-2 border">$<?= number_format($it['price'],2) ?></td>
+      <td class="p-2 border">$<?= number_format($subtotal,2) ?></td>
+    </tr>
+    <?php endforeach; ?>
+  </tbody>
+</table>
 
-          <div class="mt-6 bg-white text-gray-900 p-4 rounded">
-            <div class="flex items-center justify-between font-bold">
-              <span>Total Amount</span>
-              <span>$<?= number_format($total, 2) ?></span>
-            </div>
-          </div>
+<p class="text-right font-bold mb-4">Total: $<?= number_format($total,2) ?></p>
 
-        </div>
-      </div>
-    </div>
-  </div>
+<form method="POST" action="submit_order.php">
+  <h2 class="text-xl font-bold mb-2">Customer Information</h2>
+  <input type="text" name="customer_name" placeholder="Full Name" class="border p-2 mb-2 w-full" required>
+  <input type="email" name="customer_email" placeholder="Email" class="border p-2 mb-2 w-full" required>
+  <input type="text" name="customer_phone" placeholder="Phone" class="border p-2 mb-2 w-full">
+  <input type="text" name="customer_address" placeholder="Address" class="border p-2 mb-4 w-full">
+
+  <label class="block mb-2">Select Payment Method:</label>
+  <select name="payment_id" class="border p-2 mb-4 w-full" required>
+    <?php foreach($methods as $m): ?>
+    <option value="<?= $m['PAYMENTID'] ?>"><?= htmlspecialchars($m['METHOD']) ?></option>
+    <?php endforeach; ?>
+  </select>
+
+  <button type="submit" class="bg-green-600 text-white px-4 py-2 rounded">Confirm Order</button>
+</form>
+<a href="sell_books.php" class="inline-block mt-4 text-blue-600 hover:underline">Back to Books</a>
+<?php endif; ?>
+</div>
 </body>
 </html>
